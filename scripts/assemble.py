@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""GitHub Actions step: parts/ から 公開する ファイル（dist/）を つくる。
+v0.43〜（暗号）: parts/index.html.sha256 に「#yk」の 行が ある とき。暗号の パーツは とかずに
+  ① index.html.sha256 の 一覧と parts の ファイルが ぴったり 同じか（名前・数・SHA-256・暗号の 目印・鍵の 確認）
+  ② dist/index.html ＝ ローダー（合言葉・招待リンクで 鍵を えて、ブラウザで とく。検索よけ noindex つき）
+  ③ dist/parts/ ＝ 暗号の パーツと index.html.sha256
+それまで（暗号で ない）: parts を つなぎ、SHA-256 を 確認して dist/index.html。
+どちらも 1つでも あわなければ とまる（いま 公開中の サイトは そのまま）。
+"""
+from pathlib import Path
+import hashlib
+import re
+import shutil
+import sys
+
+LOADER = r'''<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#f6efe2">
+<title>やっこの冒険</title>
+<style>
+html,body{margin:0;height:100%;background:#f6efe2;color:#5a3a2e;font-family:"Hiragino Maru Gothic ProN","Hiragino Sans","Yu Gothic","Noto Sans JP",sans-serif}
+#ykBox{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;text-align:center;gap:14px}
+#ykMsg{font-size:20px;line-height:1.6;max-width:340px}
+#ykForm{display:none;flex-direction:column;gap:10px;width:min(320px,100%)}
+#ykPass{font-size:22px;padding:10px 12px;border:2px solid #c9a24a;border-radius:12px;background:#fffaf0;color:#5a3a2e;text-align:center}
+.ykBtn{font-size:20px;padding:10px 16px;border:0;border-radius:14px;background:#8e2f45;color:#fff;font-weight:bold}
+#ykBar{width:min(280px,80%);height:12px;border-radius:6px;background:#f3e6cc;overflow:hidden;display:none}
+#ykBar>div{height:100%;width:0;background:#c9a24a}
+#ykRe{display:none}
+</style>
+</head>
+<body>
+<div id="ykBox"><div id="ykMsg">じゅんびしています…</div><div id="ykBar"><div></div></div>
+<form id="ykForm" autocomplete="off"><input id="ykPass" type="text" inputmode="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="合言葉"><button class="ykBtn" type="submit">ひらく</button></form>
+<button class="ykBtn" id="ykRe" type="button" onclick="location.reload()">ひらきなおす</button></div>
+<script>
+/* やっこの冒険 ローダー（v0.43〜）。ゲームの 中身（プログラム・絵）は parts/ に 暗号で 置いてあり、ここで とく。
+   鍵: 招待リンク（#k=…）→ この端末に おぼえる。おぼえていなければ 合言葉を きく。 */
+/* やっこの冒険 v0.43〜 パーツの 暗号（ブラウザ・node 共通。tools/yk_crypt.py と 同じ 形・同じ バイト）。
+   ローダー（scripts/assemble.py の LOADER）と ゲーム本体（my_v043_enc.js）に そのまま 入る。名前は YKC だけ。 */
+var YKC=(()=>{const S=(globalThis.crypto||{}).subtle,TE=new TextEncoder(),REC=1048576,HDR=32,MAGIC=[89,75,69,49];
+  const hex=b=>Array.from(b,v=>v.toString(16).padStart(2,'0')).join(''),unhex=h=>Uint8Array.from((h.match(/../g)||[]).map(x=>parseInt(x,16)));
+  const b64u=b=>{let s='';for(let i=0;i<b.length;i+=32768)s+=String.fromCharCode.apply(null,b.subarray(i,i+32768));return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');};
+  const unb64u=t=>{const s=atob(String(t).replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-String(t).length%4)%4));return Uint8Array.from(s,c=>c.charCodeAt(0));};
+  const cat=a=>{let n=0;for(const x of a)n+=x.length;const o=new Uint8Array(n);let p=0;for(const x of a){o.set(x,p);p+=x.length;}return o;};
+  const u32=v=>new Uint8Array([v>>>24&255,v>>>16&255,v>>>8&255,v&255]);
+  async function hk(base,info,bits){return new Uint8Array(await S.deriveBits({name:'HKDF',hash:'SHA-256',salt:new Uint8Array(0),info:TE.encode(info)},base,bits));}
+  async function keys(K){if(!(K instanceof Uint8Array)||K.length!==32)throw new Error('key');const base=await S.importKey('raw',K,'HKDF',false,['deriveBits']);
+    const e=await hk(base,'yakko-enc-v1',256),m=await hk(base,'yakko-iv-v1',256),kcv=await hk(base,'yakko-kcv-v1',64);
+    return{K,kcv,kcvHex:hex(kcv),enc:await S.importKey('raw',e,'AES-GCM',false,['encrypt','decrypt']),mac:await S.importKey('raw',m,{name:'HMAC',hash:'SHA-256'},false,['sign'])};}
+  function norm(p){return String(p||'').normalize('NFKC').replace(/[\s・･·\-‐－—_.,、。，．]+/g,'').replace(/[ァ-ヶ]/g,c=>String.fromCharCode(c.charCodeAt(0)-0x60));}
+  async function kdf(pass,saltHex,iter){const base=await S.importKey('raw',TE.encode(norm(pass)),'PBKDF2',false,['deriveBits']);
+    return new Uint8Array(await S.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:cat([TE.encode('yakko-adventure-v1:'),unhex(saltHex)]),iterations:iter},base,256));}
+  function header(k,nrec,plen,kcv){const h=new Uint8Array(HDR);h.set(MAGIC,0);h[4]=1;h[5]=0;h[6]=k>>8&255;h[7]=k&255;h.set(u32(nrec),8);h.set(u32(plen),12);h.set(kcv,16);return h;}
+  const encSize=plen=>{const n=Math.max(1,Math.ceil(plen/REC));return HDR+plen+28*n;};
+  async function encPart(ks,k,plain){const plen=plain.length,nrec=Math.max(1,Math.ceil(plen/REC)),h=header(k,nrec,plen,ks.kcv),h16=h.subarray(0,16),out=new Uint8Array(encSize(plen));out.set(h,0);let pos=HDR;
+    for(let r=0;r<nrec;r++){const p=plain.subarray(r*REC,Math.min(plen,(r+1)*REC)),rb=u32(r);
+      const iv=new Uint8Array(await S.sign('HMAC',ks.mac,cat([TE.encode('iv'),h16,rb,p]))).subarray(0,12);
+      const ct=new Uint8Array(await S.encrypt({name:'AES-GCM',iv,additionalData:cat([h16,rb]),tagLength:128},ks.enc,p));out.set(iv,pos);out.set(ct,pos+12);pos+=12+ct.length;}
+    if(pos!==out.length)throw new Error('enc size');return out;}
+  function readHeader(d){if(d.length<HDR||d[0]!==89||d[1]!==75||d[2]!==69||d[3]!==49||d[4]!==1)throw new Error('暗号の パーツでは ありません');
+    return{k:d[6]<<8|d[7],nrec:(d[8]<<24>>>0)+(d[9]<<16)+(d[10]<<8)+d[11],plen:(d[12]<<24>>>0)+(d[13]<<16)+(d[14]<<8)+d[15],kcvHex:hex(d.subarray(16,24)),h16:d.slice(0,16)};}
+  /* records(r0,r1): その パーツの レコード r0〜r1-1 だけ（d は ヘッダ＋その レコードまでの バイトが あれば よい） */
+  async function decPart(ks,k,d,r1){const H=readHeader(d);if(H.k!==k)throw new Error('パーツの 番号が ちがいます');if(H.kcvHex!==ks.kcvHex)throw new Error('合言葉（鍵）が ちがいます');
+    const n=r1==null?H.nrec:Math.min(H.nrec,r1),out=[];let pos=HDR;
+    for(let r=0;r<n;r++){const len=Math.min(REC,H.plen-r*REC),iv=d.subarray(pos,pos+12),ct=d.subarray(pos+12,pos+12+len+16);if(ct.length!==len+16)throw new Error('パーツが みじかすぎます');
+      out.push(new Uint8Array(await S.decrypt({name:'AES-GCM',iv,additionalData:cat([H.h16,u32(r)]),tagLength:128},ks.enc,ct)));pos+=12+len+16;}
+    if(r1==null&&pos!==d.length)throw new Error('パーツの 大きさが ちがいます');return out.length===1?out[0]:cat(out);}
+  async function sha256(b){return hex(new Uint8Array(await S.digest('SHA-256',b)));}
+  async function gitSha(b){return hex(new Uint8Array(await S.digest('SHA-1',cat([TE.encode('blob '+b.length+'\0'),b]))));}
+  function parseSha(t){const L=String(t||'').split('\n').map(s=>s.trim()).filter(Boolean),meta={},parts=[];if(!L.length)return null;
+    for(const l of L.slice(1)){if(l.startsWith('#yk')){for(const x of l.split(/\s+/).slice(1)){const i=x.indexOf('=');if(i>0)meta[x.slice(0,i)]=x.slice(i+1);}}else{const m=/^([0-9a-f]{64})\s+(index\.html\.part\d{3})$/.exec(l);if(m)parts.push({name:m[2],sha:m[1]});}}
+    return{plain:L[0].split(/\s+/)[0],parts,meta,enc:!!meta.v};}
+  function shaText(plain,encShas,m){return[`${plain}  index.html`,...encShas.map((s,i)=>`${s}  index.html.part${String(i+1).padStart(3,'0')}`),`#yk v=1 ver=${m.ver} kcv=${m.kcv} salt=${m.salt} iter=${m.iter}`].join('\n')+'\n';}
+  return{REC,HDR,hex,unhex,b64u,unb64u,cat,keys,kdf,norm,encPart,decPart,readHeader,encSize,sha256,gitSha,parseSha,shaText};})();
+(()=>{const LS='yakko-key-v1',$=id=>document.getElementById(id),sleep=ms=>new Promise(r=>setTimeout(r,ms));
+  const say=(t,mode)=>{$('ykMsg').textContent=t;$('ykForm').style.display=mode==='ask'?'flex':'none';$('ykBar').style.display=mode==='bar'?'block':'none';$('ykRe').style.display=mode==='re'?'inline-block':'none';};
+  const bar=f=>{$('ykBar').firstChild.style.width=Math.round(Math.max(0,Math.min(1,f))*100)+'%';};
+  const ask=msg=>new Promise(res=>{say(msg,'ask');const f=$('ykForm'),i=$('ykPass');i.value='';setTimeout(()=>{try{i.focus();}catch(e){}},50);
+    f.onsubmit=e=>{e.preventDefault();const v=i.value;if(!YKC.norm(v))return;f.onsubmit=null;try{i.blur();}catch(e2){}res(v);};});
+  async function manifest(){for(let t=0;t<4;t++){try{const r=await fetch('parts/index.html.sha256',{cache:t?'reload':'no-cache'});if(r.ok){const m=YKC.parseSha(await r.text());if(m&&m.enc&&m.parts.length)return m;}}catch(e){}await sleep(800*(t+1));}return null;}
+  async function getPart(p,onp){for(let t=0;t<4;t++){try{const r=await fetch('parts/'+p.name,{cache:t?'reload':'no-cache'});if(!r.ok)throw new Error(r.status);
+        let b;const L=+r.headers.get('content-length')||0;if(onp&&r.body&&L){const rd=r.body.getReader(),ch=[];let n=0;for(;;){const{done,value}=await rd.read();if(done)break;ch.push(value);n+=value.length;onp(n/L);}b=YKC.cat(ch);}
+        else b=new Uint8Array(await r.arrayBuffer());
+        if(await YKC.sha256(b)!==p.sha)throw new Error('sha');return b;}catch(e){await sleep(800*(t+1));}}throw new Error('net');}
+  async function main(){if(!(globalThis.crypto&&crypto.subtle)){say('この ブラウザでは ひらけません（Safari で ひらいてください）','re');return;}
+    const man=await manifest();if(!man){say('ゲームを よみこめませんでした。少し まってから ひらきなおしてください。','re');return;}
+    let ks=null,saved=false;const m=/[#&]k=([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])/.exec(location.hash);
+    try{if(m)ks=await YKC.keys(YKC.unb64u(m[1]));}catch(e){ks=null;}
+    if(ks&&ks.kcvHex!==man.meta.kcv)ks=null;
+    if(!ks){try{const s=localStorage.getItem(LS);if(s){const t=await YKC.keys(YKC.unb64u(s));if(t.kcvHex===man.meta.kcv)ks=t;else saved=true;}}catch(e){}}
+    let msg=saved?'合言葉が かわりました。新しい 合言葉を いれてください':m?'この 招待リンクは つかえません。合言葉を いれてください':'合言葉を いれてください';
+    while(!ks){const p=await ask(msg);say('たしかめています…');try{const t=await YKC.keys(await YKC.kdf(p,man.meta.salt,+man.meta.iter||310000));if(t.kcvHex===man.meta.kcv){ks=t;break;}}catch(e){}msg='合言葉が ちがいます。もう一度 いれてください';}
+    try{localStorage.setItem(LS,YKC.b64u(ks.K));}catch(e){}
+    say('よみこんでいます','bar');bar(0);const N=man.parts.length,dec=new TextDecoder('utf-8');let next=getPart(man.parts[0],f=>bar(f*0.9)),opened=false;
+    for(let i=0;i<N;i++){let b;try{b=await next;}catch(e){if(!opened){say('通信が うまく いきません。ひらきなおしてください。','re');return;}alert('通信が とぎれました。ゲームを ひらきなおしてください。');location.reload();return;}
+      if(i+1<N)next=getPart(man.parts[i+1]);let plain;try{plain=await YKC.decPart(ks,i+1,b);}catch(e){if(!opened){say('ゲームの ファイルを ひらけません（'+e.message+'）。','re');return;}alert('ゲームの ファイルを ひらけません。ひらきなおしてください。');location.reload();return;}
+      b=null;const t=dec.decode(plain,{stream:i+1<N});plain=null;if(!opened){document.open();opened=true;}document.write(t);await sleep(0);}
+    document.close();}
+  main().catch(e=>{try{say('ひらけませんでした（'+(e&&e.message||e)+'）','re');}catch(e2){}});})();
+</script>
+</body>
+</html>
+'''
+
+src = Path('parts')
+parts = sorted(src.glob('index.html.part*'))
+if not parts:
+    sys.exit('ERROR: no parts found in parts/')
+numbers = []
+for p in parts:
+    m = re.fullmatch(r'index\.html\.part(\d{3})', p.name)
+    if not m:
+        sys.exit(f'ERROR: unexpected part name: {p.name}')
+    numbers.append(int(m.group(1)))
+if numbers != list(range(1, len(parts) + 1)):
+    sys.exit(f'ERROR: missing or out-of-order parts: {numbers}')
+sha_file = src / 'index.html.sha256'
+if not sha_file.exists():
+    sys.exit('ERROR: parts/index.html.sha256 missing')
+lines = [l.strip() for l in sha_file.read_text(encoding='ascii').splitlines() if l.strip()]
+meta = {}
+for l in lines:
+    if l.startswith('#yk'):
+        meta = dict(x.split('=', 1) for x in l.split()[1:] if '=' in x)
+out = Path('dist')
+out.mkdir(exist_ok=True)
+if meta:
+    want = []
+    for l in lines[1:]:
+        if l.startswith('#'):
+            continue
+        m = re.fullmatch(r'([0-9a-f]{64})\s+(index\.html\.part\d{3})', l)
+        if not m:
+            sys.exit(f'ERROR: bad line in index.html.sha256: {l}')
+        want.append((m.group(2), m.group(1)))
+    if [n for n, _ in want] != [p.name for p in parts]:
+        sys.exit(f'ERROR: parts do not match index.html.sha256 ({len(want)} listed, {len(parts)} in parts/)')
+    for k, (p, (n, s)) in enumerate(zip(parts, want), 1):
+        b = p.read_bytes()
+        if hashlib.sha256(b).hexdigest() != s:
+            sys.exit(f'ERROR: sha256 mismatch: {n}')
+        if b[:5] != b'YKE1\x01' or int.from_bytes(b[6:8], 'big') != k or b[16:24].hex() != meta.get('kcv'):
+            sys.exit(f'ERROR: {n} is not an encrypted part of this set')
+    (out / 'parts').mkdir(exist_ok=True)
+    for p in parts:
+        shutil.copyfile(p, out / 'parts' / p.name)
+    shutil.copyfile(sha_file, out / 'parts' / 'index.html.sha256')
+    (out / 'index.html').write_text(LOADER, encoding='utf-8')
+    for p in parts:
+        print(f'{p.name}: {p.stat().st_size} bytes (encrypted)')
+    print(f"OK: dist/index.html (loader) + {len(parts)} encrypted parts, version {meta.get('ver')}, sha256 {lines[0].split()[0]}")
+    sys.exit(0)
+raw = b''.join(p.read_bytes() for p in parts)
+wanted = lines[0].split()[0].lower()
+actual = hashlib.sha256(raw).hexdigest()
+if actual != wanted:
+    sys.exit(f'ERROR: sha256 mismatch: wanted {wanted}, got {actual}')
+if not raw.startswith(b'<!DOCTYPE html>') or not raw.rstrip().endswith(b'</html>') or b'window.__ASSETS={' not in raw:
+    sys.exit('ERROR: assembled file does not look like the game index.html')
+(out / 'index.html').write_bytes(raw)
+for p in parts:
+    print(f'{p.name}: {p.stat().st_size} bytes')
+print(f'OK: dist/index.html {len(raw)} bytes, sha256 {actual}')
