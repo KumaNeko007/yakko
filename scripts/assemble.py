@@ -25,22 +25,28 @@ LOADER = r'''<!DOCTYPE html>
 <style>
 html,body{margin:0;height:100%;background:#f6efe2;color:#5a3a2e;font-family:"Hiragino Maru Gothic ProN","Hiragino Sans","Yu Gothic","Noto Sans JP",sans-serif}
 #ykBox{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;text-align:center;gap:14px}
-#ykMsg{font-size:20px;line-height:1.6;max-width:340px}
+#ykMsg{font-size:20px;line-height:1.6;max-width:340px;white-space:pre-line}
 #ykForm{display:none;flex-direction:column;gap:10px;width:min(320px,100%)}
 #ykPass{font-size:22px;padding:10px 12px;border:2px solid #c9a24a;border-radius:12px;background:#fffaf0;color:#5a3a2e;text-align:center}
 .ykBtn{font-size:20px;padding:10px 16px;border:0;border-radius:14px;background:#8e2f45;color:#fff;font-weight:bold}
 #ykBar{width:min(280px,80%);height:12px;border-radius:6px;background:#f3e6cc;overflow:hidden;display:none}
 #ykBar>div{height:100%;width:0;background:#c9a24a}
 #ykRe{display:none}
+.ykSub{background:#fffaf0;color:#8e2f45;border:2px solid #c9a24a}
+#ykAsk{display:none;flex-direction:column;gap:10px;width:min(320px,100%)}
 </style>
 </head>
 <body>
 <div id="ykBox"><div id="ykMsg">じゅんびしています…</div><div id="ykBar"><div></div></div>
 <form id="ykForm" autocomplete="off"><input id="ykPass" type="text" inputmode="text" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="合言葉"><button class="ykBtn" type="submit">ひらく</button></form>
+<div id="ykAsk"><button class="ykBtn" id="ykGo" type="button">ダウンロードする</button><button class="ykBtn ykSub" id="ykNo" type="button">やめる</button></div>
 <button class="ykBtn" id="ykRe" type="button" onclick="location.reload()">ひらきなおす</button></div>
 <script>
 /* やっこの冒険 ローダー（v0.43〜）。ゲームの 中身（プログラム・絵）は parts/ に 暗号で 置いてあり、ここで とく。
-   鍵: 招待リンク（#k=…）→ この端末に おぼえる。おぼえていなければ 合言葉を きく。 */
+   鍵: 招待リンク（#k=…）→ この端末に おぼえる。おぼえていなければ 合言葉を きく。
+   12/28〜: 一度 ダウンロードした パーツは この端末（Cache API「yakko-parts-v1」・名前に SHA）に 保存する。
+   ひらく たびに サイトの 一覧と くらべ、足りない 分が あれば 大きさを 出して「本当に ダウンロードしますか？」と きく
+   （iPhone の Safari では Wi-Fi か どうかは わからない。12/28 ユーザー「良い案だと思います。進めましょう。」）。 */
 /* やっこの冒険 v0.43〜 パーツの 暗号（ブラウザ・node 共通。tools/yk_crypt.py と 同じ 形・同じ バイト）。
    ローダー（scripts/assemble.py の LOADER）と ゲーム本体（my_v043_enc.js）に そのまま 入る。名前は YKC だけ。 */
 var YKC=(()=>{const S=(globalThis.crypto||{}).subtle,TE=new TextEncoder(),REC=1048576,HDR=32,MAGIC=[89,75,69,49];
@@ -79,15 +85,25 @@ var YKC=(()=>{const S=(globalThis.crypto||{}).subtle,TE=new TextEncoder(),REC=10
   function shaText(plain,encShas,m){return[`${plain}  index.html`,...encShas.map((s,i)=>`${s}  index.html.part${String(i+1).padStart(3,'0')}`),`#yk v=1 ver=${m.ver} kcv=${m.kcv} salt=${m.salt} iter=${m.iter}`].join('\n')+'\n';}
   return{REC,HDR,hex,unhex,b64u,unb64u,cat,keys,kdf,norm,encPart,decPart,readHeader,encSize,sha256,gitSha,parseSha,shaText};})();
 (()=>{const LS='yakko-key-v1',$=id=>document.getElementById(id),sleep=ms=>new Promise(r=>setTimeout(r,ms));
-  const say=(t,mode)=>{$('ykMsg').textContent=t;$('ykForm').style.display=mode==='ask'?'flex':'none';$('ykBar').style.display=mode==='bar'?'block':'none';$('ykRe').style.display=mode==='re'?'inline-block':'none';};
+  const say=(t,mode)=>{$('ykMsg').textContent=t;$('ykForm').style.display=mode==='ask'?'flex':'none';$('ykBar').style.display=mode==='bar'?'block':'none';$('ykRe').style.display=mode==='re'?'inline-block':'none';$('ykAsk').style.display=mode==='dl'?'flex':'none';};
+  const CN='yakko-parts-v1',ck=p=>new Request('parts/'+p.name+'?s='+p.sha);let C=null,store=false;
+  /* 足りない パーツの 大きさ（HEAD。わからない ときは ふつうの パーツの 大きさで 数える） */
+  async function sizes(ps){const v=await Promise.all(ps.map(async p=>{try{const r=await fetch('parts/'+p.name,{method:'HEAD',cache:'no-store'});const L=+r.headers.get('content-length')||0;if(r.ok&&L>0)return L;}catch(e){}return 0;}));
+    const known=v.filter(x=>x>0),dflt=known.length?Math.max(...known):16777696;return v.reduce((a,x)=>a+(x||dflt),0);}
+  const confirmDl=bytes=>new Promise(res=>{say('','dl');const mb=Math.max(1,Math.round(bytes/1e6));
+    $('ykMsg').innerHTML='ダウンロードが 必要です<br><b>約 '+mb+'MB</b><br>本当に ダウンロードしますか？';
+    $('ykGo').onclick=()=>{$('ykGo').onclick=$('ykNo').onclick=null;res(true);};$('ykNo').onclick=()=>{$('ykGo').onclick=$('ykNo').onclick=null;res(false);};});
   const bar=f=>{$('ykBar').firstChild.style.width=Math.round(Math.max(0,Math.min(1,f))*100)+'%';};
   const ask=msg=>new Promise(res=>{say(msg,'ask');const f=$('ykForm'),i=$('ykPass');i.value='';setTimeout(()=>{try{i.focus();}catch(e){}},50);
     f.onsubmit=e=>{e.preventDefault();const v=i.value;if(!YKC.norm(v))return;f.onsubmit=null;try{i.blur();}catch(e2){}res(v);};});
   async function manifest(){for(let t=0;t<4;t++){try{const r=await fetch('parts/index.html.sha256',{cache:t?'reload':'no-cache'});if(r.ok){const m=YKC.parseSha(await r.text());if(m&&m.enc&&m.parts.length)return m;}}catch(e){}await sleep(800*(t+1));}return null;}
-  async function getPart(p,onp){for(let t=0;t<4;t++){try{const r=await fetch('parts/'+p.name,{cache:t?'reload':'no-cache'});if(!r.ok)throw new Error(r.status);
+  async function getPart(p,onp){
+    if(C){try{const r=await C.match(ck(p));if(r){const b=new Uint8Array(await r.arrayBuffer());if(await YKC.sha256(b)===p.sha){if(onp)onp(1);return b;}await C.delete(ck(p));}}catch(e){}}
+    for(let t=0;t<4;t++){try{const r=await fetch('parts/'+p.name,{cache:store?'no-store':(t?'reload':'no-cache')});if(!r.ok)throw new Error(r.status);
         let b;const L=+r.headers.get('content-length')||0;if(onp&&r.body&&L){const rd=r.body.getReader(),ch=[];let n=0;for(;;){const{done,value}=await rd.read();if(done)break;ch.push(value);n+=value.length;onp(n/L);}b=YKC.cat(ch);}
         else b=new Uint8Array(await r.arrayBuffer());
-        if(await YKC.sha256(b)!==p.sha)throw new Error('sha');return b;}catch(e){await sleep(800*(t+1));}}throw new Error('net');}
+        if(await YKC.sha256(b)!==p.sha)throw new Error('sha');
+        if(C&&store){try{await C.put(ck(p),new Response(b,{headers:{'content-type':'application/octet-stream'}}));}catch(e){store=false;}}return b;}catch(e){await sleep(800*(t+1));}}throw new Error('net');}
   async function main(){if(!(globalThis.crypto&&crypto.subtle)){say('この ブラウザでは ひらけません（Safari で ひらいてください）','re');return;}
     const man=await manifest();if(!man){say('ゲームを よみこめませんでした。少し まってから ひらきなおしてください。','re');return;}
     let ks=null,saved=false;const m=/[#&]k=([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])/.exec(location.hash);
@@ -97,11 +113,21 @@ var YKC=(()=>{const S=(globalThis.crypto||{}).subtle,TE=new TextEncoder(),REC=10
     let msg=saved?'合言葉が かわりました。新しい 合言葉を いれてください':m?'この 招待リンクは つかえません。合言葉を いれてください':'合言葉を いれてください';
     while(!ks){const p=await ask(msg);say('たしかめています…');try{const t=await YKC.keys(await YKC.kdf(p,man.meta.salt,+man.meta.iter||310000));if(t.kcvHex===man.meta.kcv){ks=t;break;}}catch(e){}msg='合言葉が ちがいます。もう一度 いれてください';}
     try{localStorage.setItem(LS,YKC.b64u(ks.K));}catch(e){}
+    try{if(globalThis.caches)C=await caches.open(CN);}catch(e){C=null;}
+    /* 保存できない（Cache API が ない・空きが 足りない。プライベートブラウズ など）ときは 保存せず、毎回 ぜんぶの 大きさで きく */
+    const miss=[];for(const p of man.parts){let h=null;if(C){try{h=await C.match(ck(p));}catch(e){}}if(!h)miss.push(p);}
+    if(miss.length){say('たしかめています…');const bytes=await sizes(miss);
+      if(C){try{const e=navigator.storage&&navigator.storage.estimate?await navigator.storage.estimate():null;store=!e||!e.quota||e.quota-(e.usage||0)>bytes*1.2;}catch(e){store=true;}}
+      const ok=await confirmDl(bytes);
+      if(!ok){say('ダウンロードを やめました。\nWi-Fi の ある ところで\nもう一度 ひらいてください','re');return;}}
+    const want=new Set(man.parts.map(p=>ck(p).url));
     say('よみこんでいます','bar');bar(0);const N=man.parts.length,dec=new TextDecoder('utf-8');let next=getPart(man.parts[0],f=>bar(f*0.9)),opened=false;
     for(let i=0;i<N;i++){let b;try{b=await next;}catch(e){if(!opened){say('通信が うまく いきません。ひらきなおしてください。','re');return;}alert('通信が とぎれました。ゲームを ひらきなおしてください。');location.reload();return;}
       if(i+1<N)next=getPart(man.parts[i+1]);let plain;try{plain=await YKC.decPart(ks,i+1,b);}catch(e){if(!opened){say('ゲームの ファイルを ひらけません（'+e.message+'）。','re');return;}alert('ゲームの ファイルを ひらけません。ひらきなおしてください。');location.reload();return;}
       b=null;const t=dec.decode(plain,{stream:i+1<N});plain=null;if(!opened){document.open();opened=true;}document.write(t);await sleep(0);}
-    document.close();}
+    document.close();
+    /* 今の 一覧に ない（前の 版の）パーツは けす。この 保存を けさないで ほしいと たのむ（Safari は ことわる ことも ある） */
+    if(C){try{for(const r of await C.keys())if(!want.has(r.url))await C.delete(r);}catch(e){}try{if(navigator.storage&&navigator.storage.persist)await navigator.storage.persist();}catch(e){}}}
   main().catch(e=>{try{say('ひらけませんでした（'+(e&&e.message||e)+'）','re');}catch(e2){}});})();
 </script>
 </body>
