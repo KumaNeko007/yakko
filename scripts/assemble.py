@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """GitHub Actions step: parts/ から 公開する ファイル（dist/）を つくる。
-v0.43〜（暗号）: parts/index.html.sha256 に「#yk」の 行が ある とき。暗号の パーツは とかずに
-  ① index.html.sha256 の 一覧と parts の ファイルが ぴったり 同じか（名前・数・SHA-256・暗号の 目印・鍵の 確認）
+新しい v1.00（12/29〜・目次 v2）: parts/index.html.sha256 の「#yk v=2」と 行（sha256  index.html.partNNN  バイト数  役わり[  admin]）。
+  ① 目次に ある ファイルが ぜんぶ あって、大きさ・SHA-256・暗号の 目印（番号・鍵の 確認）が あうか
   ② dist/index.html ＝ ローダー（合言葉・招待リンクで 鍵を えて、ブラウザで とく。検索よけ noindex つき）
-  ③ dist/parts/ ＝ 暗号の パーツと index.html.sha256
-それまで（暗号で ない）: parts を つなぎ、SHA-256 を 確認して dist/index.html。
-どちらも 1つでも あわなければ とまる（いま 公開中の サイトは そのまま）。
+  ③ dist/parts/ ＝ 目次に ある 暗号の ファイルと index.html.sha256（目次に ない ファイルは 公開しない）
+1つでも あわなければ とまる（いま 公開中の サイトは そのまま）。
 """
 from pathlib import Path
 import hashlib
 import re
 import shutil
 import sys
+
 
 LOADER = r'''<!DOCTYPE html>
 <html lang="ja">
@@ -45,6 +45,8 @@ html,body{margin:0;height:100%;background:#f6efe2;color:#5a3a2e;font-family:"Hir
 /* やっこの冒険 ローダー（v0.43〜）。ゲームの 中身（プログラム・絵）は parts/ に 暗号で 置いてあり、ここで とく。
    鍵: 招待リンク（#k=…）→ この端末に おぼえる。おぼえていなければ 合言葉を きく。
    12/28〜: 一度 ダウンロードした パーツは この端末（Cache API「yakko-parts-v1」・名前に SHA）に 保存する。
+   12/29〜（新しい v1.00・目次 v2）: 目次の 行の 順に つなぐ。役わりごとの ファイル（番号は 役わりに ついて 変わらない）。
+   「admin」の 行（原画）は ダウンロード しない（ゲームが 管理者モードで 必要な とき だけ よむ）。
    ひらく たびに サイトの 一覧と くらべ、足りない 分が あれば 大きさを 出して「本当に ダウンロードしますか？」と きく
    （iPhone の Safari では Wi-Fi か どうかは わからない。12/28 ユーザー「良い案だと思います。進めましょう。」）。 */
 /* やっこの冒険 v0.43〜 パーツの 暗号（ブラウザ・node 共通。tools/yk_crypt.py と 同じ 形・同じ バイト）。
@@ -87,16 +89,18 @@ var YKC=(()=>{const S=(globalThis.crypto||{}).subtle,TE=new TextEncoder(),REC=10
 (()=>{const LS='yakko-key-v1',$=id=>document.getElementById(id),sleep=ms=>new Promise(r=>setTimeout(r,ms));
   const say=(t,mode)=>{$('ykMsg').textContent=t;$('ykForm').style.display=mode==='ask'?'flex':'none';$('ykBar').style.display=mode==='bar'?'block':'none';$('ykRe').style.display=mode==='re'?'inline-block':'none';$('ykAsk').style.display=mode==='dl'?'flex':'none';};
   const CN='yakko-parts-v1',ck=p=>new Request('parts/'+p.name+'?s='+p.sha);let C=null,store=false;
-  /* 足りない パーツの 大きさ（HEAD。わからない ときは ふつうの パーツの 大きさで 数える） */
-  async function sizes(ps){const v=await Promise.all(ps.map(async p=>{try{const r=await fetch('parts/'+p.name,{method:'HEAD',cache:'no-store'});const L=+r.headers.get('content-length')||0;if(r.ok&&L>0)return L;}catch(e){}return 0;}));
-    const known=v.filter(x=>x>0),dflt=known.length?Math.max(...known):16777696;return v.reduce((a,x)=>a+(x||dflt),0);}
+  /* 目次 v2: 「#yk v=2 …」と「sha256  index.html.partNNN  バイト数  役わり[  admin]」。parts＝ページに つなぐ もの（admin で ない）・all＝ぜんぶ */
+  function man2(t){const m=/^#yk (.*)$/m.exec(t||'');if(!m)return null;const M={};m[1].trim().split(/\s+/).forEach(kv=>{const i=kv.indexOf('=');if(i>0)M[kv.slice(0,i)]=kv.slice(i+1);});if(M.v!=='2')return null;
+    const all=[];for(const l of String(t).split('\n')){if(!l.trim()||l[0]==='#')continue;const c=l.trim().split(/\s+/),n=/^index\.html\.part(\d{3,})$/.exec(c[1]||'');
+      if(!n||!/^[0-9a-f]{64}$/.test(c[0])||!(+c[2]>0))return null;all.push({sha:c[0],name:c[1],n:+n[1],size:+c[2],role:c[3],admin:c[4]==='admin'});}
+    const parts=all.filter(p=>!p.admin);return parts.length?{meta:M,all,parts}:null;}
   const confirmDl=bytes=>new Promise(res=>{say('','dl');const mb=Math.max(1,Math.round(bytes/1e6));
     $('ykMsg').innerHTML='ダウンロードが 必要です<br><b>約 '+mb+'MB</b><br>本当に ダウンロードしますか？';
     $('ykGo').onclick=()=>{$('ykGo').onclick=$('ykNo').onclick=null;res(true);};$('ykNo').onclick=()=>{$('ykGo').onclick=$('ykNo').onclick=null;res(false);};});
   const bar=f=>{$('ykBar').firstChild.style.width=Math.round(Math.max(0,Math.min(1,f))*100)+'%';};
   const ask=msg=>new Promise(res=>{say(msg,'ask');const f=$('ykForm'),i=$('ykPass');i.value='';setTimeout(()=>{try{i.focus();}catch(e){}},50);
     f.onsubmit=e=>{e.preventDefault();const v=i.value;if(!YKC.norm(v))return;f.onsubmit=null;try{i.blur();}catch(e2){}res(v);};});
-  async function manifest(){for(let t=0;t<4;t++){try{const r=await fetch('parts/index.html.sha256',{cache:t?'reload':'no-cache'});if(r.ok){const m=YKC.parseSha(await r.text());if(m&&m.enc&&m.parts.length)return m;}}catch(e){}await sleep(800*(t+1));}return null;}
+  async function manifest(){for(let t=0;t<4;t++){try{const r=await fetch('parts/index.html.sha256',{cache:t?'reload':'no-cache'});if(r.ok){const m=man2(await r.text());if(m)return m;}}catch(e){}await sleep(800*(t+1));}return null;}
   async function getPart(p,onp){
     if(C){try{const r=await C.match(ck(p));if(r){const b=new Uint8Array(await r.arrayBuffer());if(await YKC.sha256(b)===p.sha){if(onp)onp(1);return b;}await C.delete(ck(p));}}catch(e){}}
     for(let t=0;t<4;t++){try{const r=await fetch('parts/'+p.name,{cache:store?'no-store':(t?'reload':'no-cache')});if(!r.ok)throw new Error(r.status);
@@ -114,16 +118,18 @@ var YKC=(()=>{const S=(globalThis.crypto||{}).subtle,TE=new TextEncoder(),REC=10
     while(!ks){const p=await ask(msg);say('たしかめています…');try{const t=await YKC.keys(await YKC.kdf(p,man.meta.salt,+man.meta.iter||310000));if(t.kcvHex===man.meta.kcv){ks=t;break;}}catch(e){}msg='合言葉が ちがいます。もう一度 いれてください';}
     try{localStorage.setItem(LS,YKC.b64u(ks.K));}catch(e){}
     try{if(globalThis.caches)C=await caches.open(CN);}catch(e){C=null;}
+    /* 前の 版の パーツは 先に けす（もう つかえない。のこすと 空きが 足りず 新しい パーツを 保存できない） */
+    const want=new Set(man.all.map(p=>ck(p).url));
+    if(C){try{for(const r of await C.keys())if(!want.has(r.url))await C.delete(r);}catch(e){}}
     /* 保存できない（Cache API が ない・空きが 足りない。プライベートブラウズ など）ときは 保存せず、毎回 ぜんぶの 大きさで きく */
     const miss=[];for(const p of man.parts){let h=null;if(C){try{h=await C.match(ck(p));}catch(e){}}if(!h)miss.push(p);}
-    if(miss.length){say('たしかめています…');const bytes=await sizes(miss);
+    if(miss.length){say('たしかめています…');const bytes=miss.reduce((a,p)=>a+p.size,0);
       if(C){try{const e=navigator.storage&&navigator.storage.estimate?await navigator.storage.estimate():null;store=!e||!e.quota||e.quota-(e.usage||0)>bytes*1.2;}catch(e){store=true;}}
       const ok=await confirmDl(bytes);
       if(!ok){say('ダウンロードを やめました。\nWi-Fi の ある ところで\nもう一度 ひらいてください','re');return;}}
-    const want=new Set(man.parts.map(p=>ck(p).url));
     say('よみこんでいます','bar');bar(0);const N=man.parts.length,dec=new TextDecoder('utf-8');let next=getPart(man.parts[0],f=>bar(f*0.9)),opened=false;
     for(let i=0;i<N;i++){let b;try{b=await next;}catch(e){if(!opened){say('通信が うまく いきません。ひらきなおしてください。','re');return;}alert('通信が とぎれました。ゲームを ひらきなおしてください。');location.reload();return;}
-      if(i+1<N)next=getPart(man.parts[i+1]);let plain;try{plain=await YKC.decPart(ks,i+1,b);}catch(e){if(!opened){say('ゲームの ファイルを ひらけません（'+e.message+'）。','re');return;}alert('ゲームの ファイルを ひらけません。ひらきなおしてください。');location.reload();return;}
+      if(i+1<N)next=getPart(man.parts[i+1]);let plain;try{plain=await YKC.decPart(ks,man.parts[i].n,b);}catch(e){if(!opened){say('ゲームの ファイルを ひらけません（'+e.message+'）。','re');return;}alert('ゲームの ファイルを ひらけません。ひらきなおしてください。');location.reload();return;}
       b=null;const t=dec.decode(plain,{stream:i+1<N});plain=null;if(!opened){document.open();opened=true;}document.write(t);await sleep(0);}
     document.close();
     /* 今の 一覧に ない（前の 版の）パーツは けす。この 保存を けさないで ほしいと たのむ（Safari は ことわる ことも ある） */
@@ -135,17 +141,6 @@ var YKC=(()=>{const S=(globalThis.crypto||{}).subtle,TE=new TextEncoder(),REC=10
 '''
 
 src = Path('parts')
-parts = sorted(src.glob('index.html.part*'))
-if not parts:
-    sys.exit('ERROR: no parts found in parts/')
-numbers = []
-for p in parts:
-    m = re.fullmatch(r'index\.html\.part(\d{3})', p.name)
-    if not m:
-        sys.exit(f'ERROR: unexpected part name: {p.name}')
-    numbers.append(int(m.group(1)))
-if numbers != list(range(1, len(parts) + 1)):
-    sys.exit(f'ERROR: missing or out-of-order parts: {numbers}')
 sha_file = src / 'index.html.sha256'
 if not sha_file.exists():
     sys.exit('ERROR: parts/index.html.sha256 missing')
@@ -154,42 +149,42 @@ meta = {}
 for l in lines:
     if l.startswith('#yk'):
         meta = dict(x.split('=', 1) for x in l.split()[1:] if '=' in x)
+if meta.get('v') != '2':
+    sys.exit('ERROR: index.html.sha256 is not version 2 (#yk v=2)')
+want = []
+for l in lines:
+    if l.startswith('#'):
+        continue
+    m = re.fullmatch(r'([0-9a-f]{64})\s+(index\.html\.part(\d{3,}))\s+(\d+)\s+(\S+)(\s+admin)?', l)
+    if not m:
+        sys.exit(f'ERROR: bad line in index.html.sha256: {l}')
+    want.append((m.group(2), m.group(1), int(m.group(3)), int(m.group(4)), m.group(5), bool(m.group(6))))
+if not want:
+    sys.exit('ERROR: no files listed in index.html.sha256')
+if len({w[0] for w in want}) != len(want):
+    sys.exit('ERROR: a file is listed twice in index.html.sha256')
+for name, sha, n, size, role, admin in want:
+    p = src / name
+    if not p.exists():
+        sys.exit(f'ERROR: {name} is listed in index.html.sha256 but missing in parts/')
+    b = p.read_bytes()
+    if len(b) != size:
+        sys.exit(f'ERROR: size mismatch: {name} ({len(b)} != {size})')
+    if hashlib.sha256(b).hexdigest() != sha:
+        sys.exit(f'ERROR: sha256 mismatch: {name}')
+    if b[:5] != b'YKE1\x01' or int.from_bytes(b[6:8], 'big') != n or b[16:24].hex() != meta.get('kcv'):
+        sys.exit(f'ERROR: {name} is not an encrypted part of this set')
 out = Path('dist')
 out.mkdir(exist_ok=True)
-if meta:
-    want = []
-    for l in lines[1:]:
-        if l.startswith('#'):
-            continue
-        m = re.fullmatch(r'([0-9a-f]{64})\s+(index\.html\.part\d{3})', l)
-        if not m:
-            sys.exit(f'ERROR: bad line in index.html.sha256: {l}')
-        want.append((m.group(2), m.group(1)))
-    if [n for n, _ in want] != [p.name for p in parts]:
-        sys.exit(f'ERROR: parts do not match index.html.sha256 ({len(want)} listed, {len(parts)} in parts/)')
-    for k, (p, (n, s)) in enumerate(zip(parts, want), 1):
-        b = p.read_bytes()
-        if hashlib.sha256(b).hexdigest() != s:
-            sys.exit(f'ERROR: sha256 mismatch: {n}')
-        if b[:5] != b'YKE1\x01' or int.from_bytes(b[6:8], 'big') != k or b[16:24].hex() != meta.get('kcv'):
-            sys.exit(f'ERROR: {n} is not an encrypted part of this set')
-    (out / 'parts').mkdir(exist_ok=True)
-    for p in parts:
-        shutil.copyfile(p, out / 'parts' / p.name)
-    shutil.copyfile(sha_file, out / 'parts' / 'index.html.sha256')
-    (out / 'index.html').write_text(LOADER, encoding='utf-8')
-    for p in parts:
-        print(f'{p.name}: {p.stat().st_size} bytes (encrypted)')
-    print(f"OK: dist/index.html (loader) + {len(parts)} encrypted parts, version {meta.get('ver')}, sha256 {lines[0].split()[0]}")
-    sys.exit(0)
-raw = b''.join(p.read_bytes() for p in parts)
-wanted = lines[0].split()[0].lower()
-actual = hashlib.sha256(raw).hexdigest()
-if actual != wanted:
-    sys.exit(f'ERROR: sha256 mismatch: wanted {wanted}, got {actual}')
-if not raw.startswith(b'<!DOCTYPE html>') or not raw.rstrip().endswith(b'</html>') or b'window.__ASSETS={' not in raw:
-    sys.exit('ERROR: assembled file does not look like the game index.html')
-(out / 'index.html').write_bytes(raw)
-for p in parts:
-    print(f'{p.name}: {p.stat().st_size} bytes')
-print(f'OK: dist/index.html {len(raw)} bytes, sha256 {actual}')
+(out / 'parts').mkdir(exist_ok=True)
+for name, *_ in want:
+    shutil.copyfile(src / name, out / 'parts' / name)
+shutil.copyfile(sha_file, out / 'parts' / 'index.html.sha256')
+(out / 'index.html').write_text(LOADER, encoding='utf-8')
+listed = {w[0] for w in want}
+extra = sorted(p.name for p in src.glob('index.html.part*') if p.name not in listed)
+for name, sha, n, size, role, admin in want:
+    print(f"{name}: {size} bytes {role}{' admin' if admin else ''}")
+if extra:
+    print('NOTE: not listed (not published): ' + ' '.join(extra))
+print(f"OK: dist/index.html (loader) + {len(want)} encrypted files ({sum(1 for w in want if w[5])} admin), version {meta.get('ver')}")
