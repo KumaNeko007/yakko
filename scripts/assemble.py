@@ -102,9 +102,9 @@ var YKC=(()=>{const S=(globalThis.crypto||{}).subtle,TE=new TextEncoder(),REC=10
     f.onsubmit=e=>{e.preventDefault();const v=i.value;if(!YKC.norm(v))return;f.onsubmit=null;try{i.blur();}catch(e2){}res(v);};});
   async function manifest(){for(let t=0;t<4;t++){try{const r=await fetch('parts/index.html.sha256',{cache:t?'reload':'no-cache'});if(r.ok){const m=man2(await r.text());if(m)return m;}}catch(e){}await sleep(800*(t+1));}return null;}
   async function getPart(p,onp){
-    if(C){try{const r=await C.match(ck(p));if(r){const b=new Uint8Array(await r.arrayBuffer());if(await YKC.sha256(b)===p.sha){if(onp)onp(1);return b;}await C.delete(ck(p));}}catch(e){}}
+    if(C){try{const r=await C.match(ck(p));if(r){const b=new Uint8Array(await r.arrayBuffer());if(await YKC.sha256(b)===p.sha)return b;await C.delete(ck(p));}}catch(e){}}
     for(let t=0;t<4;t++){try{const r=await fetch('parts/'+p.name,{cache:store?'no-store':(t?'reload':'no-cache')});if(!r.ok)throw new Error(r.status);
-        let b;const L=+r.headers.get('content-length')||0;if(onp&&r.body&&L){const rd=r.body.getReader(),ch=[];let n=0;for(;;){const{done,value}=await rd.read();if(done)break;ch.push(value);n+=value.length;onp(n/L);}b=YKC.cat(ch);}
+        let b;if(onp&&r.body){const rd=r.body.getReader(),ch=[];let n=0;for(;;){const{done,value}=await rd.read();if(done)break;ch.push(value);n+=value.length;onp(n);}b=YKC.cat(ch);}
         else b=new Uint8Array(await r.arrayBuffer());
         if(await YKC.sha256(b)!==p.sha)throw new Error('sha');
         if(C&&store){try{await C.put(ck(p),new Response(b,{headers:{'content-type':'application/octet-stream'}}));}catch(e){store=false;}}return b;}catch(e){await sleep(800*(t+1));}}throw new Error('net');}
@@ -127,11 +127,27 @@ var YKC=(()=>{const S=(globalThis.crypto||{}).subtle,TE=new TextEncoder(),REC=10
       if(C){try{const e=navigator.storage&&navigator.storage.estimate?await navigator.storage.estimate():null;store=!e||!e.quota||e.quota-(e.usage||0)>bytes*1.2;}catch(e){store=true;}}
       const ok=await confirmDl(bytes);
       if(!ok){say('ダウンロードを やめました。\nWi-Fi の ある ところで\nもう一度 ひらいてください','re');return;}}
-    say('よみこんでいます','bar');bar(0);const N=man.parts.length,dec=new TextDecoder('utf-8');let next=getPart(man.parts[0],f=>bar(f*0.9)),opened=false;
+    /* ％（0〜90。90〜100 は ゲームの 本体）: 分母は 開く 前に わかる「ダウンロードする 量」と「読みこむ 量」（目次の バイト数）。
+       ダウンロードは 1MB あたりの 時間が 長いので、この 端末で 前に かかった 速さ（yk-speed-v1）で 重みを つける（はじめては 決めた 値）。
+       ゲームの ページを 開いたら ページの はじめの ％（文字の 量で 見つもる __lp）を 止めて、ここから 同じ 形（「よみこんでいます ○%」）で 出す。
+       ユーザー（12/30）「そもそもダウンロードするファイル容量である分母が毎回わかるなら、パーセンテージも正しくわかるのでは？」 */
+    const SPK='yk-speed-v1';let sp={};try{sp=JSON.parse(localStorage.getItem(SPK)||'{}')||{};}catch(e){sp={};}
+    const vD=sp.d>0?sp.d:4e6,vR=sp.r>0?sp.r:25e6,N=man.parts.length,isMiss=new Set(miss.map(p=>p.name));
+    const D=miss.reduce((a,p)=>a+p.size,0),R=man.parts.reduce((a,p)=>a+p.size,0),W=D/vD+R/vR,got=new Map();let readB=0,shown=0,opened=false;
+    const ui=force=>{if(window.__go)return;let g=0;for(const v of got.values())g+=v;const p=Math.max(0,Math.min(90,Math.floor(90*(g/vD+readB/vR)/W)));if(p<=shown&&!force)return;shown=Math.max(shown,p);
+      if(opened){const m=document.getElementById('loadMsg'),b=document.getElementById('loadBar');if(m&&b&&b.firstChild)m.textContent='よみこんでいます '+(b.firstChild.style.width=shown+'%');}else bar(shown/100);};
+    const onp=p=>isMiss.has(p.name)?(n=>{got.set(p.name,Math.min(n,p.size));ui();}):null;
+    say('よみこんでいます','bar');bar(0);const dec=new TextDecoder('utf-8'),t0=performance.now();let t1=0,next=getPart(man.parts[0],onp(man.parts[0]));
     for(let i=0;i<N;i++){let b;try{b=await next;}catch(e){if(!opened){say('通信が うまく いきません。ひらきなおしてください。','re');return;}alert('通信が とぎれました。ゲームを ひらきなおしてください。');location.reload();return;}
-      if(i+1<N)next=getPart(man.parts[i+1]);let plain;try{plain=await YKC.decPart(ks,man.parts[i].n,b);}catch(e){if(!opened){say('ゲームの ファイルを ひらけません（'+e.message+'）。','re');return;}alert('ゲームの ファイルを ひらけません。ひらきなおしてください。');location.reload();return;}
-      b=null;const t=dec.decode(plain,{stream:i+1<N});plain=null;if(!opened){document.open();opened=true;}document.write(t);await sleep(0);}
+      const pi=man.parts[i];if(isMiss.has(pi.name))got.set(pi.name,pi.size);
+      if(i+1<N)next=getPart(man.parts[i+1],onp(man.parts[i+1]));let plain;try{plain=await YKC.decPart(ks,pi.n,b);}catch(e){if(!opened){say('ゲームの ファイルを ひらけません（'+e.message+'）。','re');return;}alert('ゲームの ファイルを ひらけません。ひらきなおしてください。');location.reload();return;}
+      b=null;const t=dec.decode(plain,{stream:i+1<N});plain=null;if(i+1===N)t1=performance.now();
+      if(!opened){document.open();opened=true;}document.write(t);if(i===0){try{clearInterval(window.__lp);}catch(e){}ui(true);}
+      readB+=pi.size;ui();await sleep(0);}
     document.close();
+    /* 速さを おぼえる（つぎの ％の 重み）。さいごの パーツ（ゲームの 本体）を 書く 前までの 時間で はかる */
+    try{const T=(t1-t0)/1000,R1=R-man.parts[N-1].size,mix=(o,v)=>o>0?(o+v)/2:v;
+      if(T>0.5&&R1>0){if(!D)sp.r=mix(sp.r,R1/T);else sp.d=mix(sp.d,D/Math.max(T*0.2,T-R1/vR));localStorage.setItem(SPK,JSON.stringify({d:sp.d||undefined,r:sp.r||undefined}));}}catch(e){}
     /* 今の 一覧に ない（前の 版の）パーツは けす。この 保存を けさないで ほしいと たのむ（Safari は ことわる ことも ある） */
     if(C){try{for(const r of await C.keys())if(!want.has(r.url))await C.delete(r);}catch(e){}try{if(navigator.storage&&navigator.storage.persist)await navigator.storage.persist();}catch(e){}}}
   main().catch(e=>{try{say('ひらけませんでした（'+(e&&e.message||e)+'）','re');}catch(e2){}});})();
