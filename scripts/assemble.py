@@ -4,6 +4,8 @@
   ① 目次に ある ファイルが ぜんぶ あって、大きさ・SHA-256・暗号の 目印（番号・鍵の 確認）が あうか
   ② dist/index.html ＝ ローダー（合言葉・招待リンクで 鍵を えて、ブラウザで とく。検索よけ noindex つき）
   ③ dist/parts/ ＝ 目次に ある 暗号の ファイルと index.html.sha256（目次に ない ファイルは 公開しない）
+  v1.19〜: 原画（役わり src:）は 公開しない（GitHub Pages の 公開サイトは 1GB まで）。parts/ には のこり、
+  ゲームは 管理者モードで 要る とき だけ raw.githubusercontent.com から 読む。
 1つでも あわなければ とまる（いま 公開中の サイトは そのまま）。
 """
 from pathlib import Path
@@ -193,7 +195,8 @@ for name, sha, n, size, role, admin in want:
 out = Path('dist')
 out.mkdir(exist_ok=True)
 (out / 'parts').mkdir(exist_ok=True)
-for name, *_ in want:
+pub = [w for w in want if not w[4].startswith('src:')]
+for name, *_ in pub:
     shutil.copyfile(src / name, out / 'parts' / name)
 shutil.copyfile(sha_file, out / 'parts' / 'index.html.sha256')
 (out / 'index.html').write_text(LOADER, encoding='utf-8')
@@ -203,4 +206,9 @@ for name, sha, n, size, role, admin in want:
     print(f"{name}: {size} bytes {role}{' admin' if admin else ''}")
 if extra:
     print('NOTE: not listed (not published): ' + ' '.join(extra))
-print(f"OK: dist/index.html (loader) + {len(want)} encrypted files ({sum(1 for w in want if w[5])} admin), version {meta.get('ver')}")
+print('NOTE: src (not published, read from raw.githubusercontent.com): ' + ' '.join(w[0] for w in want if w[4].startswith('src:')))
+pub_bytes = sum(w[3] for w in pub) + sha_file.stat().st_size + len(LOADER.encode('utf-8'))
+print(f'published bytes: {pub_bytes}')
+if pub_bytes > 1000000000:
+    sys.exit(f'ERROR: published site is larger than 1 GB ({pub_bytes} bytes)')
+print(f"OK: dist/index.html (loader) + {len(pub)} encrypted files published ({sum(1 for w in pub if w[5])} admin; {len(want)-len(pub)} src kept in parts/), version {meta.get('ver')}")
